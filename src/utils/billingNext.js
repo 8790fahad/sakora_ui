@@ -6,7 +6,7 @@ export const SIGNUP_PLANS = [
   { key: "business", name: "Business", price: 20000 },
 ];
 
-export const BILLING_MONTHS = [1, 12, 24, 48];
+export const BILLING_MONTHS = [1, 6, 12, 24, 48];
 
 export const isSignupPlan = (key) =>
   SIGNUP_PLANS.some((plan) => plan.key === key);

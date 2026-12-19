@@ -1,19 +1,22 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "react-query";
+import { useSelector } from "react-redux";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Download, FileText, QrCode } from "lucide-react";
 import toast from "react-hot-toast";
 import api from "../../services/api";
+import { selectUser } from "../../store/slices/authSlice";
 import { openSquadCheckout } from "../../utils/squadCheckout";
 import { BILLING_MONTHS, billingMonths } from "../../utils/billingNext";
 import { hasActivePlan } from "../../utils/planAccess";
+import { downloadInvoice, invoicePaymentQr } from "./downloadInvoice";
 
-const FALLBACK_TERMS = [
-  { months: 1, label: "1 month", bestValue: false },
-  { months: 12, label: "12 months", bestValue: false },
-  { months: 24, label: "24 months", bestValue: false },
-  { months: 48, label: "48 months", bestValue: true },
-];
+const EMPTY_PLANS = [];
+const FALLBACK_TERMS = BILLING_MONTHS.map((months) => ({
+  months,
+  label: `${months} ${months === 1 ? "month" : "months"}`,
+  bestValue: months === 48,
+}));
 
 const money = (amount) => `₦${Number(amount || 0).toLocaleString()}`;
 
@@ -73,8 +76,13 @@ const PeriodSelect = ({ terms, months, onChange }) => {
 
 const BillingPage = () => {
   const queryClient = useQueryClient();
+  const user = useSelector(selectUser);
+  const canManage = user?.role === "owner" || user?.permissions?.includes("billing.manage");
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  const [focusedInvoice, setFocusedInvoice] = useState(params.get("invoice"));
+  const [openQr, setOpenQr] = useState(null);
+  const invoiceRef = useRef(null);
   const [checkingPayment, setCheckingPayment] = useState(false);
   const [coupon, setCoupon] = useState("");
   const [couponOpen, setCouponOpen] = useState(false);
@@ -85,7 +93,29 @@ const BillingPage = () => {
   const summaryRef = useRef(null);
   const fromSignup = params.get("signup") === "1";
   const { data, isLoading } = useQuery("billing-plans", api.subscriptions.plans);
-  const plans = data?.data?.plans || [];
+  const invoicesKey = ["billing-invoices", user?.businessId];
+  const invoiceQuery = useQuery(invoicesKey, api.subscriptions.invoices, {
+    enabled: Boolean(canManage),
+    refetchOnMount: "always",
+    refetchInterval: openQr ? 8000 : false,
+    retry: false,
+  });
+  const invoices = invoiceQuery.data?.data || [];
+  const qrPaid = openQr && invoices.some((item) => item.id === openQr.id && item.status === "paid");
+  useEffect(() => {
+    if (!qrPaid) return;
+    setOpenQr(null);
+    queryClient.invalidateQueries("billing-plans");
+    queryClient.invalidateQueries("settings");
+    toast.success("Squad payment confirmed. Your invoice is paid.");
+  }, [qrPaid, queryClient]);
+  const hasFocusedInvoice = invoices.some((invoice) => invoice.id === focusedInvoice);
+  useEffect(() => {
+    if (hasFocusedInvoice) {
+      invoiceRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [focusedInvoice, hasFocusedInvoice]);
+  const plans = data?.data?.plans || EMPTY_PLANS;
   const terms = data?.data?.terms?.length ? data.data.terms : FALLBACK_TERMS;
   const current = data?.data?.current || {};
   const provider = data?.data?.provider || {};
@@ -93,13 +123,31 @@ const BillingPage = () => {
   const selected = plans.find((plan) => plan.key === selectedKey) || plans[0];
   const quote = selected?.quotes?.find((item) => Number(item.months) === Number(months));
   const couponQuote =
-    applied && Number(applied.months) === Number(months) && applied.plan === selected?.key
+    applied && applied.coupon === coupon.trim() &&
+    Number(applied.months) === Number(months) && applied.plan === selected?.key
       ? applied
       : null;
+  const couponNeedsApply = Boolean(coupon.trim() && !couponQuote);
   const due = couponQuote ? couponQuote.amount : quote?.amount;
+  const savedInvoice = invoices.find((invoice) =>
+    invoice.status === "unpaid" && invoice.plan === selected?.key &&
+    invoice.months === months && invoice.amount === due && invoice.coupon === couponQuote?.coupon
+  );
+
+  const createInvoice = useMutation(api.subscriptions.createInvoice, {
+    onSuccess: ({ data: invoice }) => {
+      queryClient.setQueryData(invoicesKey, (previous) => ({
+        data: [invoice, ...(previous?.data || []).filter((item) => item.id !== invoice.id)],
+      }));
+      setFocusedInvoice(invoice.id);
+      queryClient.invalidateQueries(invoicesKey);
+      toast.success("Invoice saved in Billing. No payment was taken.");
+    },
+  });
 
   const rememberPaidPlan = (paid) => {
     if (!paid?.plan || !paid?.expiry) return;
+    queryClient.invalidateQueries(invoicesKey);
     queryClient.setQueryData("billing-plans", (previous) => {
       if (!previous?.data) return previous;
       return {
@@ -117,14 +165,33 @@ const BillingPage = () => {
     });
   };
 
+  const callbackUrl = `${window.location.origin}/billing${fromSignup ? "?signup=1" : ""}`;
+  const prepareQr = useMutation(
+    async ({ invoice, pdf }) => {
+      const response = await api.subscriptions.checkout({
+        invoiceId: invoice.id,
+        hosted: true,
+        callbackUrl,
+      });
+      // Request a payment link only. Never launch checkout or auto-confirm a mock here.
+      const qr = await invoicePaymentQr(response.data.payment);
+      if (pdf) await downloadInvoice(invoice, qr);
+      else setOpenQr({ id: invoice.id, ...qr });
+    },
+    {
+      onError: (error) => {
+        if (!error.status) toast.error(error.message || "Could not generate the payment code.");
+      },
+      onSettled: () => queryClient.invalidateQueries(invoicesKey),
+    }
+  );
+
   const checkout = useMutation(
-    ({ plan, months: termMonths, coupon: couponCode }) =>
-      api.subscriptions.checkout(
-        plan,
-        termMonths,
-        `${window.location.origin}/billing${fromSignup ? "?signup=1" : ""}`,
-        couponCode
-      ),
+    (order) =>
+      api.subscriptions.checkout({
+        ...order,
+        callbackUrl,
+      }),
     {
       onSuccess: async (response) => {
         if (response?.data?.activated) {
@@ -174,16 +241,17 @@ const BillingPage = () => {
         }
       },
       onError: (error) => {
+        if (error.status === 409) queryClient.invalidateQueries(invoicesKey);
         toast.error(error.message || "Could not start the payment");
       },
     }
   );
 
   const applyCoupon = useMutation(
-    () =>
+    (period) =>
       api.subscriptions.quote({
         plan: selected.key,
-        months,
+        months: period,
         coupon: coupon.trim(),
       }),
     {
@@ -262,6 +330,9 @@ const BillingPage = () => {
 
   const periodLabel = quote?.label || `${months} months`;
   const termMonths = BILLING_MONTHS.includes(Number(months)) ? Number(months) : 48;
+  const order = { plan: selected?.key, months: termMonths, coupon: couponQuote?.coupon };
+  const busy = checkout.isLoading || createInvoice.isLoading || prepareQr.isLoading ||
+    checkingPayment || applyCoupon.isLoading;
 
   return (
     <div className="p-4 md:p-8">
@@ -273,7 +344,7 @@ const BillingPage = () => {
           ? "Renew or change your plan. "
           : "A plan is required before you can use Sakora. "}
         Starter is {money(4000)} a month, Growth is {money(12000)}, and Business is{" "}
-        {money(20000)}. Pay for 1, 12, 24, or 48 months. A longer term costs less each month.
+        {money(20000)}. Pay for 1, 6, 12, 24, or 48 months. Discounts start at 12 months.
         {provider.configured
           ? ""
           : " Using local test checkout until Squad keys are added."}
@@ -304,6 +375,124 @@ const BillingPage = () => {
           </button>
         )}
       </div>
+
+      {canManage && invoiceQuery.isError && (
+        <p className="mb-4 text-sm">
+          Could not load invoices.{" "}
+          <button type="button" className="text-teal-700 underline" onClick={() => invoiceQuery.refetch()}>
+            Try again
+          </button>
+        </p>
+      )}
+      {canManage && invoices.length > 0 && (
+        <section className="mb-6 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <h2 className="flex items-center gap-2 px-5 py-4 text-lg font-semibold">
+            <FileText className="h-5 w-5 text-teal-600" /> Subscription invoices
+          </h2>
+          {invoices.map((invoice) => {
+            const unpaid = invoice.status === "unpaid";
+            const focused = invoice.id === focusedInvoice;
+            const qr = unpaid && openQr?.id === invoice.id ? openQr : null;
+            const preparing = prepareQr.isLoading && prepareQr.variables?.invoice.id === invoice.id;
+            const reference = qr?.reference || invoice.paymentReference;
+            return (
+              <div
+                key={invoice.id}
+                ref={focused ? invoiceRef : null}
+                className={`flex flex-wrap items-center gap-4 border-t px-5 py-4 ${focused ? "bg-teal-50" : ""}`}
+              >
+                <div className="mr-auto">
+                  <p className="font-medium">
+                    {invoice.planName} · {invoice.months} {invoice.months === 1 ? "month" : "months"}
+                    <span className={`ml-2 rounded-full px-2 py-1 text-xs font-semibold ${
+                      unpaid ? "bg-amber-50 text-amber-800" : "bg-teal-100 text-teal-800"
+                    }`}>
+                      {unpaid ? "Unpaid" : "Paid"}
+                    </span>
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {invoice.number} · {new Date(invoice.createdAt).toLocaleDateString()}
+                    {invoice.coupon && ` · Coupon ${invoice.coupon}`}
+                  </p>
+                </div>
+                <strong>{money(invoice.amount)}</strong>
+                <div className="flex flex-wrap items-center gap-4">
+                  <button
+                    type="button"
+                    disabled={busy || (unpaid && isLoading)}
+                    onClick={() => unpaid && provider.configured && !qr
+                      ? prepareQr.mutate({ invoice, pdf: true })
+                      : downloadInvoice(invoice, qr)}
+                    className="flex items-center gap-1 text-sm font-semibold text-teal-700 disabled:opacity-60"
+                  >
+                    <Download className="h-4 w-4" />
+                    {preparing && prepareQr.variables.pdf ? "Preparing..." : "PDF"}
+                  </button>
+                  {unpaid && provider.configured && (
+                    <button
+                      type="button"
+                      aria-expanded={Boolean(qr)}
+                      disabled={busy}
+                      onClick={() => qr ? setOpenQr(null) : prepareQr.mutate({ invoice })}
+                      className="flex items-center gap-1 text-sm font-semibold text-teal-700 disabled:opacity-60"
+                    >
+                      <QrCode className="h-4 w-4" />
+                      {preparing && !prepareQr.variables.pdf ? "Preparing..." : qr ? "Hide QR" : "Show QR"}
+                    </button>
+                  )}
+                  {unpaid && reference && !qr && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => confirmPayment(reference)}
+                      className="text-sm font-semibold text-teal-700 disabled:opacity-60"
+                    >
+                      Check payment
+                    </button>
+                  )}
+                  {unpaid && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => checkout.mutate({ invoiceId: invoice.id })}
+                      className="rounded-xl bg-teal-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+                    >
+                      {checkout.isLoading && checkout.variables?.invoiceId === invoice.id
+                        ? "Opening..." : "Pay invoice"}
+                    </button>
+                  )}
+                </div>
+                {qr && (
+                  <div className="flex w-full flex-col items-center gap-4 rounded-xl border border-teal-100 bg-white p-4 text-center sm:flex-row sm:text-left">
+                    <img
+                      src={qr.image}
+                      alt={`Scan to pay ${money(invoice.amount)} with Squad`}
+                      className="h-52 w-52 max-w-full object-contain"
+                    />
+                    <div>
+                      <h3 className="text-lg font-semibold">Scan to pay {money(invoice.amount)} with Squad</h3>
+                      <p className="mt-1 max-w-md text-sm text-slate-500">
+                        Open your phone camera and scan this code, or{" "}
+                        <a href={qr.url} target="_blank" rel="noopener noreferrer" className="text-teal-700 underline">
+                          open Squad checkout
+                        </a>. After paying, check the payment here.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => confirmPayment(reference)}
+                        className="mt-4 rounded-xl border border-teal-600 px-4 py-2 text-sm font-semibold text-teal-700 disabled:opacity-60"
+                      >
+                        {checkingPayment ? "Checking..." : "Check payment"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
 
       {isLoading && <p>Loading plans...</p>}
 
@@ -353,7 +542,7 @@ const BillingPage = () => {
               )}
               <p className="text-sm text-slate-500 mb-4">
                 {priced
-                  ? `Today you pay ${money(priced.amount)} for ${priced.months} months. Cancel anytime.`
+                  ? `${money(priced.amount)} for ${priced.label}. Cancel anytime.`
                   : plan.description}
               </p>
               <ul className="space-y-2">
@@ -384,6 +573,7 @@ const BillingPage = () => {
               onChange={(next) => {
                 setMonths(next);
                 setApplied(null);
+                if (coupon.trim()) applyCoupon.mutate(next);
               }}
             />
             <p className="mt-3 text-sm text-slate-500">
@@ -391,16 +581,16 @@ const BillingPage = () => {
             </p>
             <div className="mt-6 flex items-end justify-between gap-4">
               <div>
-                {quote.save > 0 && (
-                  <p className="text-sm font-semibold text-red-600">Save {money(quote.save)}</p>
+                {quote.listPrice > due && (
+                  <p className="text-sm font-semibold text-red-600">Save {money(quote.listPrice - due)}</p>
                 )}
               </div>
               <div className="text-right">
                 <p className="text-3xl font-bold">
-                  {money(quote.perMonth)}
+                  {money(Math.round(due / quote.months))}
                   <span className="text-base font-normal text-slate-500">/mo</span>
                 </p>
-                {quote.save > 0 && (
+                {quote.listPrice > due && (
                   <p className="text-sm text-slate-400 line-through">
                     {money(quote.listPerMonth)}/mo
                   </p>
@@ -446,12 +636,15 @@ const BillingPage = () => {
                   className="w-full border rounded-xl px-3 py-2 uppercase"
                   placeholder="Coupon code"
                   value={coupon}
-                  onChange={(event) => setCoupon(event.target.value.toUpperCase())}
+                  onChange={(event) => {
+                    setCoupon(event.target.value.toUpperCase());
+                    setApplied(null);
+                  }}
                   autoComplete="off"
                 />
                 <button
                   type="button"
-                  onClick={() => applyCoupon.mutate()}
+                  onClick={() => applyCoupon.mutate(termMonths)}
                   disabled={!coupon.trim() || applyCoupon.isLoading}
                   className="rounded-xl border border-teal-600 px-4 text-sm font-semibold text-teal-700 disabled:opacity-50"
                 >
@@ -468,25 +661,41 @@ const BillingPage = () => {
               </button>
             )}
             <p className="mt-2 text-xs text-slate-400">
-              A 100% coupon starts the plan with no payment.
+              {couponNeedsApply
+                ? "Apply the coupon or clear the code before continuing."
+                : "A 100% coupon starts the plan with no payment."}
             </p>
 
             <button
               type="button"
-              onClick={() =>
-                checkout.mutate({
-                  plan: selected.key,
-                  months: termMonths,
-                  coupon: couponQuote?.coupon || undefined,
-                })
-              }
-              disabled={checkout.isLoading || due == null}
+              onClick={() => checkout.mutate(savedInvoice ? { invoiceId: savedInvoice.id } : order)}
+              disabled={!canManage || busy || couponNeedsApply || invoiceQuery.isLoading || due == null}
               className="mt-5 w-full rounded-xl bg-teal-600 py-3 font-semibold text-white disabled:opacity-60"
             >
-              {checkout.isLoading ? "Continuing..." : "Continue"}
+              {checkout.isLoading ? "Continuing..." : due === 0 ? "Activate plan" : "Pay now"}
             </button>
+            {canManage && due > 0 && (
+              <button
+                type="button"
+                disabled={busy || couponNeedsApply || invoiceQuery.isLoading}
+                onClick={() => {
+                  if (!savedInvoice) return createInvoice.mutate(order);
+                  if (savedInvoice.id === focusedInvoice) {
+                    invoiceRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+                  } else {
+                    setFocusedInvoice(savedInvoice.id);
+                  }
+                }}
+                className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-teal-600 py-3 font-semibold text-teal-700 hover:bg-teal-50 disabled:opacity-60"
+              >
+                <FileText className="h-4 w-4" />
+                {createInvoice.isLoading ? "Saving..." : savedInvoice ? "View saved invoice" : "Create invoice & pay later"}
+              </button>
+            )}
             <p className="mt-3 text-xs text-slate-500">
-              Today you pay {money(due)} for {quote.months} months. Cancel anytime.
+              {!canManage ? "Ask your billing administrator to manage this plan."
+                : due === 0 ? "No payment required."
+                : "Saved invoices stay in Billing. Your plan starts or renews after payment."}
             </p>
           </div>
         </div>

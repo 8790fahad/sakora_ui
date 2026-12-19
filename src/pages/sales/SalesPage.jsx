@@ -24,6 +24,26 @@ import api from "../../services/api";
 import { getDocPrintSettings } from "../../utils/salesDocuments";
 import { productImageSrc } from "../../utils/productImage";
 
+const UNIT_LABELS = {
+  piece: "Pieces",
+  kg: "Kilograms",
+  g: "Grams",
+  liter: "Liters",
+  ml: "Milliliters",
+  meter: "Meters",
+  cm: "Centimeters",
+  box: "Box",
+  pack: "Pack",
+  dozen: "Dozen",
+};
+
+const unitLabel = (value) => {
+  const text = String(value || "").trim();
+  if (!text) return "Pieces";
+  if (UNIT_LABELS[text]) return UNIT_LABELS[text];
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
+
 const parseScanInput = (raw) => {
   const value = String(raw || "").trim();
   if (!value) return { qty: 1, code: "" };
@@ -681,7 +701,7 @@ const SalesPage = () => {
 
             {/* Products Grid */}
             {productsLoading ? (
-              <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
+              <div className="grid w-full min-w-0 gap-4 [grid-template-columns:repeat(auto-fit,minmax(280px,1fr))]">
                 {[...Array(8)].map((_, i) => (
                   <div key={i} className="card p-4 animate-pulse">
                     <div className="w-full h-20 bg-gray-200 rounded mb-3"></div>
@@ -701,7 +721,7 @@ const SalesPage = () => {
                 </p>
               </div>
             ) : (
-              <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
+              <div className="grid w-full min-w-0 gap-4 [grid-template-columns:repeat(auto-fit,minmax(280px,1fr))]">
                 {sellableProducts.map((product) => {
                   const available = stockOnHand(product);
 
@@ -715,10 +735,10 @@ const SalesPage = () => {
                           focusScanInput();
                         }
                       }}
-                      className="card relative p-3 cursor-pointer transition-all hover:shadow-md mobile-btn hover:bg-primary-50"
+                      className="card relative flex w-full min-w-0 flex-col overflow-hidden p-3 cursor-pointer transition-all hover:shadow-md hover:bg-primary-50"
                     >
                       {/* Product Image */}
-                      <div className="w-full h-16 bg-gray-100 dark:bg-gray-700 rounded mb-2 flex items-center justify-center">
+                      <div className="mb-2 flex h-16 w-full items-center justify-center rounded bg-gray-100 dark:bg-gray-700">
                         {product.image ? (
                           <img
                             src={productImageSrc(product.image, "sale")}
@@ -734,13 +754,21 @@ const SalesPage = () => {
                       </div>
 
                       {/* Product Info */}
-                      <div className="space-y-1">
-                        <h4 className="font-medium text-sm text-gray-900 dark:text-white leading-5 line-clamp-2 break-words">
+                      <div className="w-full min-w-0 space-y-1">
+                        <h4 className="break-words text-sm font-medium leading-5 text-gray-900 line-clamp-2 dark:text-white">
                           {product.name}
                         </h4>
-                        <p className="text-xs text-gray-500 font-mono truncate">
+                        <p className="truncate font-mono text-xs text-gray-500">
                           {product.sku}
                         </p>
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="max-w-full truncate rounded-full bg-gray-100 px-2 py-0.5 text-[11px] text-gray-700">
+                            {product.category?.name || "No category"}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] text-gray-700">
+                            {unitLabel(product.unit)}
+                          </span>
+                        </div>
                         <div className="flex items-center justify-between gap-2 min-w-0">
                           <p className="font-semibold text-primary-600 truncate min-w-0">
                             {formatCurrency(product.sellingPrice)}

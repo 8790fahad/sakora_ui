@@ -396,13 +396,9 @@ const apiMethods = {
   subscriptions: {
     plans: () => api.get("/subscriptions/plans"),
     quote: (data) => api.post("/subscriptions/quote", data),
-    checkout: (plan, months, callbackUrl, coupon) =>
-      api.post("/subscriptions/checkout", {
-        plan,
-        months,
-        callbackUrl,
-        coupon,
-      }),
+    invoices: () => api.get("/subscriptions/invoices"),
+    createInvoice: (data) => api.post("/subscriptions/invoices", data),
+    checkout: (data) => api.post("/subscriptions/checkout", data),
     verify: (data) => api.post("/subscriptions/verify", data),
     cancel: () => api.post("/subscriptions/cancel"),
   },

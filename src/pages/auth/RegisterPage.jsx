@@ -363,7 +363,7 @@ const RegisterPage = () => {
             <span className="font-medium text-gray-900 dark:text-white">
               {pendingEmail}
             </span>
-            . After that you choose 1, 12, 24, or 48 months for {chosenPlan.name}.
+            . After that you choose 1, 6, 12, 24, or 48 months for {chosenPlan.name}.
           </p>
         </div>
 
@@ -746,7 +746,7 @@ const RegisterPage = () => {
             ))}
           </div>
           <p className="text-xs text-gray-500">
-            You can pay for 1, 12, 24, or 48 months. A longer term costs less per month.
+            You can pay for 1, 6, 12, 24, or 48 months. Discounts start at 12 months.
           </p>
 
           <div>
