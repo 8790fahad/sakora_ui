@@ -397,6 +397,7 @@ const apiMethods = {
     plans: () => api.get("/subscriptions/plans"),
     quote: (data) => api.post("/subscriptions/quote", data),
     invoices: () => api.get("/subscriptions/invoices"),
+    receipts: () => api.get("/subscriptions/receipts"),
     createInvoice: (data) => api.post("/subscriptions/invoices", data),
     checkout: (data) => api.post("/subscriptions/checkout", data),
     verify: (data) => api.post("/subscriptions/verify", data),

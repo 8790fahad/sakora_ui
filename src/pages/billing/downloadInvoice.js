@@ -22,15 +22,16 @@ const muted = "#6b7280";
 const line = "#e5e7eb";
 const white = "#ffffff";
 
-export async function buildInvoicePdf(invoice, qr) {
+async function buildBillingPdf(invoice, qr, isReceipt) {
   const { jsPDF } = await import("jspdf");
   // Use the A4 template's CSS pixels for geometry, keeping text selectable in the PDF.
   const doc = new jsPDF({ format: "a4", unit: "px", hotfixes: ["px_scaling"] });
   const width = doc.internal.pageSize.getWidth();
   const left = 52;
   const right = width - left;
-  const paid = invoice.status === "paid";
-  const issued = new Date(invoice.createdAt);
+  const paid = isReceipt || invoice.status === "paid";
+  const title = isReceipt ? "Receipt" : "Invoice";
+  const issued = new Date(isReceipt ? invoice.paidAt : invoice.createdAt);
   const money = (amount) => `${invoice.currency} ${Math.abs(amount).toLocaleString("en-NG")}`;
   const font = (size, bold = false, family = "helvetica") =>
     doc.setFont(family, bold ? "bold" : "normal").setFontSize(size * 0.75);
@@ -44,7 +45,7 @@ export async function buildInvoicePdf(invoice, qr) {
   const rule = (y, color = line, thickness = 1) =>
     doc.setDrawColor(color).setLineWidth(thickness).line(left, y, right, y);
 
-  doc.setProperties({ title: `Sakora invoice ${invoice.number}` });
+  doc.setProperties({ title: `Sakora ${title} ${invoice.number}` });
   doc.advancedAPI((pdf) => {
     const gradient = new pdf.ShadingPattern("axial", [0, 0, width, 0], [
       { offset: 0, color: [11, 79, 74] },
@@ -56,7 +57,7 @@ export async function buildInvoicePdf(invoice, qr) {
   box(left, 54, 44, 44, 12, brand);
   text("S", left + 22, 84, 22, white, true, "center");
   text("Sakora", left + 56, 85, 26, dark, true);
-  text("INVOICE", right, 87, 30, ink, false, "right", 3);
+  text(title.toUpperCase(), right, 87, 30, ink, false, "right", 3);
   const badgeWidth = paid ? 66 : 88;
   box(right - badgeWidth, 107, badgeWidth, 26, 13, paid ? soft : "#fef3c7");
   text(paid ? "PAID" : "UNPAID", right - badgeWidth + 14, 124, 12,
@@ -65,9 +66,9 @@ export async function buildInvoicePdf(invoice, qr) {
   const name = font(15, true).splitTextToSize(invoice.billedTo || "—", 222);
   const metaHeight = 87 + (name.length - 1) * 21;
   box(left, 173, right - left, metaHeight, 12, soft);
-  label("BILLED TO", 76, 208);
-  label("INVOICE NUMBER", 323, 208);
-  label("DATE ISSUED", 533, 208);
+  label(isReceipt ? "RECEIVED FROM" : "BILLED TO", 76, 208);
+  label(`${title.toUpperCase()} NUMBER`, 323, 208);
+  label(isReceipt ? "DATE PAID" : "DATE ISSUED", 533, 208);
   name.forEach((part, index) => text(part, 76, 234 + index * 21, 15, ink, true));
   font(14, true, "courier").setTextColor(ink).text(invoice.number, 323, 234);
   text(issued.toLocaleDateString("en-GB", { dateStyle: "long" }), 533, 234, 15, ink, true);
@@ -107,7 +108,21 @@ export async function buildInvoicePdf(invoice, qr) {
   text(money(invoice.amount), right - 18, y + 40, 22, white, true, "right");
   y += 65;
 
-  if (!paid) {
+  if (isReceipt) {
+    y += 44;
+    const reference = font(14, true, "courier").splitTextToSize(invoice.paymentReference, 300);
+    const height = 88 + (reference.length - 1) * 20;
+    doc.setDrawColor(line).setLineWidth(1).roundedRect(left, y, right - left, height, 12, 12, "S");
+    label("PAID VIA", 76, y + 34);
+    text(invoice.provider, 76, y + 60, 15, ink, true);
+    label("PAYMENT REFERENCE", 220, y + 34);
+    font(14, true, "courier").setTextColor(ink).text(reference, 220, y + 60, { lineHeightFactor: 1.4 });
+    if (invoice.invoiceNumber) {
+      label("INVOICE NUMBER", 545, y + 34);
+      font(14, true, "courier").setTextColor(ink).text(invoice.invoiceNumber, 545, y + 60);
+    }
+    y += height;
+  } else if (!paid) {
     y += 44;
     const url = qr?.url || `${window.location.origin}/billing?invoice=${invoice.id}`;
     const x = left + 25 + (qr ? 148 : 0);
@@ -131,9 +146,29 @@ export async function buildInvoicePdf(invoice, qr) {
   }
 
   rule(y + 48);
-  text(`Invoice ${invoice.number} · Issued ${issued.toLocaleDateString("en-GB")}`, left, y + 80, 12, muted);
+  text(`${title} ${invoice.number} · ${isReceipt ? "Paid" : "Issued"} ${issued.toLocaleDateString("en-GB")}`, left, y + 80, 12, muted);
   text("Thank you for your business.", right, y + 80, 12, muted, false, "right");
   return doc;
+}
+
+export function buildInvoicePdf(invoice, qr) {
+  return buildBillingPdf(invoice, qr, false);
+}
+
+export function buildReceiptPdf(receipt) {
+  if (!receipt?.paidAt || !receipt.paymentReference || !(receipt.amount > 0)) {
+    throw new Error("A confirmed payment is required for a receipt.");
+  }
+  return buildBillingPdf(receipt, null, true);
+}
+
+export async function downloadReceipt(receipt) {
+  try {
+    const doc = await buildReceiptPdf(receipt);
+    doc.save(`${receipt.number}.pdf`);
+  } catch {
+    toast.error("Could not download the receipt. Try again from Billing.");
+  }
 }
 
 export async function downloadInvoice(invoice, qr) {

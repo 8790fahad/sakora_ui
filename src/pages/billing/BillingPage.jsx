@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "react-query";
 import { useSelector } from "react-redux";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -9,7 +9,7 @@ import { selectUser } from "../../store/slices/authSlice";
 import { openSquadCheckout } from "../../utils/squadCheckout";
 import { BILLING_MONTHS, billingMonths } from "../../utils/billingNext";
 import { hasActivePlan } from "../../utils/planAccess";
-import { downloadInvoice, invoicePaymentQr } from "./downloadInvoice";
+import { downloadInvoice, downloadReceipt, invoicePaymentQr } from "./downloadInvoice";
 
 const EMPTY_PLANS = [];
 const FALLBACK_TERMS = BILLING_MONTHS.map((months) => ({
@@ -101,14 +101,34 @@ const BillingPage = () => {
     retry: false,
   });
   const invoices = invoiceQuery.data?.data || [];
+  const { data: receiptData, refetch: refreshReceipts, isError: receiptError } = useQuery(
+    ["billing-receipts", user?.businessId],
+    api.subscriptions.receipts,
+    { enabled: Boolean(canManage), refetchOnMount: "always", retry: false }
+  );
+  const receipts = receiptData?.data || [];
+  const autoReceiptRef = useRef(null);
+  const saveConfirmedReceipt = useCallback(async (reference) => {
+    // QR polling and manual verification can observe the same settlement.
+    if (!reference || autoReceiptRef.current === reference) return;
+    autoReceiptRef.current = reference;
+    const result = await refreshReceipts({ cancelRefetch: true });
+    const receipt = result.data?.data?.find((item) => item.paymentReference === reference);
+    if (result.isSuccess && receipt) {
+      await downloadReceipt(receipt);
+    } else {
+      toast("Your payment is confirmed. Check Billing for your receipt.");
+    }
+  }, [refreshReceipts]);
   const qrPaid = openQr && invoices.some((item) => item.id === openQr.id && item.status === "paid");
   useEffect(() => {
     if (!qrPaid) return;
+    saveConfirmedReceipt(openQr.reference);
     setOpenQr(null);
     queryClient.invalidateQueries("billing-plans");
     queryClient.invalidateQueries("settings");
     toast.success("Squad payment confirmed. Your invoice is paid.");
-  }, [qrPaid, queryClient]);
+  }, [qrPaid, openQr, queryClient, saveConfirmedReceipt]);
   const hasFocusedInvoice = invoices.some((invoice) => invoice.id === focusedInvoice);
   useEffect(() => {
     if (hasFocusedInvoice) {
@@ -296,6 +316,7 @@ const BillingPage = () => {
       rememberPaidPlan(response?.data);
       queryClient.invalidateQueries("billing-plans");
       queryClient.invalidateQueries("settings");
+      if (!mock) await saveConfirmedReceipt(reference);
       navigate("/dashboard", { replace: true });
     } catch (error) {
       toast.error(error.message || "Could not confirm the Squad payment");
@@ -426,7 +447,7 @@ const BillingPage = () => {
                     className="flex items-center gap-1 text-sm font-semibold text-teal-700 disabled:opacity-60"
                   >
                     <Download className="h-4 w-4" />
-                    {preparing && prepareQr.variables.pdf ? "Preparing..." : "PDF"}
+                    {preparing && prepareQr.variables.pdf ? "Preparing..." : "Invoice PDF"}
                   </button>
                   {unpaid && provider.configured && (
                     <button
@@ -491,6 +512,43 @@ const BillingPage = () => {
               </div>
             );
           })}
+        </section>
+      )}
+
+      {canManage && receiptError && (
+        <p className="mb-4 text-sm">
+          Could not load receipts.{" "}
+          <button type="button" className="text-teal-700 underline" onClick={() => refreshReceipts()}>
+            Try again
+          </button>
+        </p>
+      )}
+      {canManage && receipts.length > 0 && (
+        <section className="mb-6 overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <h2 className="flex items-center gap-2 px-5 py-4 text-lg font-semibold">
+            <Check className="h-5 w-5 text-teal-600" /> Payment receipts
+          </h2>
+          {receipts.map((receipt) => (
+            <div key={receipt.number} className="flex flex-wrap items-center gap-4 border-t px-5 py-4">
+              <div className="mr-auto">
+                <p className="font-medium">
+                  {receipt.planName} · {receipt.months} {receipt.months === 1 ? "month" : "months"}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {receipt.number} · Paid {new Date(receipt.paidAt).toLocaleDateString()}
+                  {receipt.invoiceNumber && ` · ${receipt.invoiceNumber}`}
+                </p>
+              </div>
+              <strong>{money(receipt.amount)}</strong>
+              <button
+                type="button"
+                className="flex items-center gap-1 text-sm font-semibold text-teal-700"
+                onClick={() => downloadReceipt(receipt)}
+              >
+                <Download className="h-4 w-4" /> Receipt PDF
+              </button>
+            </div>
+          ))}
         </section>
       )}
 
